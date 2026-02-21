@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>都道府県 完全制覇パズル</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://unpkg.com/topojson-client@3"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap');
+        /* スクロールを禁止し、1画面に収める */
+        body { font-family: 'Noto Sans JP', sans-serif; background-color: #f8fafc; overflow: hidden; touch-action: manipulation; }
+        
+        .pref-path {
+            fill: #cbd5e1; /* 未回答 */
+            stroke: #ffffff;
+            stroke-width: 0.8;
+            stroke-linejoin: round;
+            transition: fill 0.4s ease;
+        }
+        .pref-target { fill: #ef4444 !important; } /* 出題中（赤） */
+        .pref-correct { fill: #10b981 !important; } /* 正解（緑） */
+        .pref-wrong { fill: #f59e0b !important; }   /* 不正解（オレンジ） */
+        
+        .btn-option { transition: all 0.2s; outline: none !important; }
+        
+        /* スマホでのホバー残りを防ぐため、マウスが使える端末(PC等)のみホバーを有効にする */
+        @media (hover: hover) and (pointer: fine) {
+            .btn-option.is-default:hover:not(:disabled) {
+                border-color: #60a5fa !important; /* Tailwindの blue-400 */
+                background-color: #eff6ff !important; /* Tailwindの blue-50 */
+            }
+        }
+        
+        /* タップ時の押し込みアニメーション */
+        .btn-option:active:not(:disabled) { 
+            transform: scale(0.96); 
+            background-color: #f1f5f9; /* タップした瞬間の色（少しグレー） */
+        }
+        .btn-option:disabled { opacity: 0.9; cursor: not-allowed; }
+
+        ::-webkit-scrollbar { width: 0px; background: transparent; }
+    </style>
+</head>
+<body class="h-[100dvh] flex flex-col items-center p-2 text-slate-800">
+
+    <header class="w-full max-w-3xl mb-2 flex-none">
+        <div class="bg-white p-2 sm:p-3 rounded-xl shadow-sm border border-slate-100 flex flex-col gap-1">
+            <div class="flex justify-between items-end">
+                <div class="text-xs sm:text-sm font-bold text-slate-500">
+                    進行度: <span id="progress-text" class="text-base sm:text-lg text-blue-600">0</span> / 47
+                </div>
+                <div class="text-xs sm:text-sm font-bold text-slate-500">
+                    正解数: <span id="score-text" class="text-base sm:text-lg text-emerald-600">0</span>
+                </div>
+            </div>
+            <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                <div id="progress-bar" class="bg-blue-500 h-full w-0 transition-all duration-500 ease-out"></div>
+            </div>
+        </div>
+    </header>
+
+    <main id="game-container" style="display: none;" class="w-full max-w-3xl flex-1 bg-white p-2 sm:p-3 rounded-2xl shadow-lg border border-slate-100 flex-col relative overflow-hidden">
+        
+        <div id="map-wrapper" class="w-full flex-1 bg-blue-50/50 rounded-xl mb-2 relative overflow-hidden border border-slate-100 cursor-move min-h-[150px]">
+            <div id="loading" class="absolute inset-0 flex flex-col items-center justify-center bg-white bg-opacity-90 z-10">
+                <div class="w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin mb-2"></div>
+                <p class="font-bold text-slate-500 text-sm">地図データを読み込み中...</p>
+                <p id="loading-status" class="text-xs text-slate-400 mt-1">サーバーに接続しています</p>
+            </div>
+            <div id="map-container" class="absolute inset-0 w-full h-full"></div>
+        </div>
+
+        <div id="options-grid" class="grid grid-cols-3 gap-2 w-full flex-none pb-1">
+            <!-- ボタンがJSで生成されます -->
+        </div>
+
+        <div id="feedback" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 px-6 py-4 sm:px-8 sm:py-6 rounded-3xl text-white font-black text-2xl sm:text-4xl shadow-2xl opacity-0 transition-all duration-300 pointer-events-none transform scale-50 z-20 flex flex-col items-center text-center whitespace-nowrap">
+            <span id="feedback-main">正解！</span>
+            <span id="feedback-sub" class="text-base sm:text-xl mt-2 font-bold opacity-90 hidden"></span>
+        </div>
+    </main>
+
+    <div id="game-over" style="display: none;" class="fixed inset-0 bg-slate-900/80 backdrop-blur-sm items-center justify-center p-4 z-50">
+        <div class="bg-white p-6 sm:p-10 rounded-[2rem] text-center max-w-md w-full shadow-2xl transform transition-all">
+            <h2 class="text-3xl sm:text-4xl font-black text-slate-800 mb-2">完全制覇！</h2>
+            <p class="text-slate-500 font-bold mb-6 text-sm sm:text-base">47都道府県すべての問題が終了しました</p>
+            
+            <div class="bg-slate-50 rounded-2xl p-4 sm:p-6 mb-6 border border-slate-100">
+                <p class="text-xs sm:text-sm font-bold text-slate-400 mb-1">最終スコア</p>
+                <div class="text-4xl sm:text-5xl font-black text-blue-600 mb-2">
+                    <span id="final-score">0</span><span class="text-xl sm:text-2xl text-slate-400"> / 47</span>
+                </div>
+                <p id="rank-text" class="text-base sm:text-lg font-bold text-emerald-600 mt-3"></p>
+            </div>
+
+            <button onclick="resetGame()" class="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold py-3 sm:py-4 rounded-xl sm:rounded-2xl transition shadow-lg text-base sm:text-lg focus:outline-none">
+                もう一度挑戦する
+            </button>
+        </div>
+    </div>
+
+    <!-- スタート画面（初期表示） -->
+    <div id="start-screen" class="fixed inset-0 bg-slate-900/90 backdrop-blur-md flex items-center justify-center p-4 z-50">
+        <div class="bg-white p-8 sm:p-10 rounded-3xl text-center max-w-sm w-full shadow-2xl">
+            <h2 class="text-2xl sm:text-3xl font-black text-slate-800 mb-4">都道府県パズル</h2>
+            <p class="text-slate-500 font-bold mb-8 text-sm sm:text-base">※音が出ます</p>
+            <button id="start-btn" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 sm:py-4 rounded-xl sm:rounded-2xl transition shadow-lg text-lg sm:text-xl focus:outline-none">
+                ゲームスタート
+            </button>
+        </div>
+    </div>
+
+    <script>
+        let audioCtx = null;
+        
+        function initAudio() {
+            if (!audioCtx) {
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                if (AudioContext) {
+                    try {
+                        audioCtx = new AudioContext();
+                    } catch(e) {
+                        console.warn("Audio not supported");
+                    }
+                }
+            }
+            if (audioCtx && audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        function playSound(type) {
+            if (!audioCtx) return;
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            
+            const now = audioCtx.currentTime;
+
+            if (type === 'correct') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(880, now); 
+                gainNode.gain.setValueAtTime(0, now);
+                gainNode.gain.linearRampToValueAtTime(0.3, now + 0.05);
+                gainNode.gain.linearRampToValueAtTime(0, now + 0.3);
+                
+                osc.start(now);
+                osc.stop(now + 0.3);
+
+                const osc2 = audioCtx.createOscillator();
+                const gainNode2 = audioCtx.createGain();
+                osc2.type = 'sine';
+                osc2.connect(gainNode2);
+                gainNode2.connect(audioCtx.destination);
+                
+                osc2.frequency.setValueAtTime(1046.50, now + 0.15); 
+                gainNode2.gain.setValueAtTime(0, now + 0.15);
+                gainNode2.gain.linearRampToValueAtTime(0.3, now + 0.2);
+                gainNode2.gain.linearRampToValueAtTime(0, now + 0.6);
+                
+                osc2.start(now + 0.15);
+                osc2.stop(now + 0.6);
+
+            } else if (type === 'wrong') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(150, now);
+                gainNode.gain.setValueAtTime(0, now);
+                gainNode.gain.linearRampToValueAtTime(0.2, now + 0.05);
+                gainNode.gain.linearRampToValueAtTime(0, now + 0.2);
+                
+                osc.start(now);
+                osc.stop(now + 0.2);
+
+                const osc2 = audioCtx.createOscillator();
+                const gainNode2 = audioCtx.createGain();
+                osc2.type = 'sawtooth';
+                osc2.connect(gainNode2);
+                gainNode2.connect(audioCtx.destination);
+                
+                osc2.frequency.setValueAtTime(150, now + 0.3);
+                gainNode2.gain.setValueAtTime(0, now + 0.3);
+                gainNode2.gain.linearRampToValueAtTime(0.2, now + 0.35);
+                gainNode2.gain.linearRampToValueAtTime(0, now + 0.6);
+                
+                osc2.start(now + 0.3);
+                osc2.stop(now + 0.6);
+            }
+        }
+
+        const prefDictionary = {
+            "北海道":1, "Hokkaido":1, "青森県":2, "青森":2, "Aomori":2, "岩手県":3, "岩手":3, "Iwate":3,
+            "宮城県":4, "宮城":4, "Miyagi":4, "秋田県":5, "秋田":5, "Akita":5, "山形県":6, "山形":6, "Yamagata":6,
+            "福島県":7, "福島":7, "Fukushima":7, "茨城県":8, "茨城":8, "Ibaraki":8, "栃木県":9, "栃木":9, "Tochigi":9,
+            "群馬県":10, "群馬":10, "Gunma":10, "埼玉県":11, "埼玉":11, "Saitama":11, "千葉県":12, "千葉":12, "Chiba":12,
+            "東京都":13, "東京":13, "Tokyo":13, "神奈川県":14, "神奈川":14, "Kanagawa":14, "新潟県":15, "新潟":15, "Niigata":15,
+            "富山県":16, "富山":16, "Toyama":16, "石川県":17, "石川":17, "Ishikawa":17, "福井県":18, "福井":18, "Fukui":18,
+            "山梨県":19, "山梨":19, "Yamanashi":19, "長野県":20, "長野":20, "Nagano":20, "岐阜県":21, "岐阜":21, "Gifu":21,
+            "静岡県":22, "静岡":22, "Shizuoka":22, "愛知県":23, "愛知":23, "Aichi":23, "三重県":24, "三重":24, "Mie":24,
+            "滋賀県":25, "滋賀":25, "Shiga":25, "京都府":26, "京都":26, "Kyoto":26, "大阪府":27, "大阪":27, "Osaka":27,
+            "兵庫県":28, "兵庫":28, "Hyogo":28, "奈良県":29, "奈良":29, "Nara":29, "和歌山県":30, "和歌山":30, "Wakayama":30,
+            "鳥取県":31, "鳥取":31, "Tottori":31, "島根県":32, "島根":32, "Shimane":32, "岡山県":33, "岡山":33, "Okayama":33,
+            "広島県":34, "広島":34, "Hiroshima":34, "山口県":35, "山口":35, "Yamaguchi":35, "徳島県":36, "徳島":36, "Tokushima":36,
+            "香川県":37, "香川":37, "Kagawa":37, "愛媛県":38, "愛媛":38, "Ehime":38, "高知県":39, "高知":39, "Kochi":39,
+            "福岡県":40, "福岡":40, "Fukuoka":40, "佐賀県":41, "佐賀":41, "Saga":41, "長崎県":42, "長崎":42, "Nagasaki":42,
+            "熊本県":43, "熊本":43, "Kumamoto":43, "大分県":44, "大分":44, "Oita":44, "宮崎県":45, "宮崎":45, "Miyazaki":45,
+            "鹿児島県":46, "鹿児島":46, "Kagoshima":46, "沖縄県":47, "沖縄":47, "Okinawa":47
+        };
+
+        const PREFECTURES = [
+            { id: 1, name: "北海道", neighbors: [2] }, { id: 2, name: "青森県", neighbors: [1, 3, 5] },
+            { id: 3, name: "岩手県", neighbors: [2, 4, 5] }, { id: 4, name: "宮城県", neighbors: [3, 6, 7] },
+            { id: 5, name: "秋田県", neighbors: [2, 3, 6] }, { id: 6, name: "山形県", neighbors: [4, 5, 7, 15] },
+            { id: 7, name: "福島県", neighbors: [4, 6, 8, 9, 10, 15] }, { id: 8, name: "茨城県", neighbors: [7, 9, 11, 12] },
+            { id: 9, name: "栃木県", neighbors: [7, 8, 10, 11] }, { id: 10, name: "群馬県", neighbors: [7, 9, 11, 15, 20] },
+            { id: 11, name: "埼玉県", neighbors: [8, 9, 10, 12, 13, 19, 20] }, { id: 12, name: "千葉県", neighbors: [8, 11, 13] },
+            { id: 13, name: "東京都", neighbors: [11, 12, 14, 19] }, { id: 14, name: "神奈川県", neighbors: [13, 19, 22] },
+            { id: 15, name: "新潟県", neighbors: [6, 7, 10, 16, 20] }, { id: 16, name: "富山県", neighbors: [15, 17, 20, 21] },
+            { id: 17, name: "石川県", neighbors: [16, 18, 21] }, { id: 18, name: "福井県", neighbors: [17, 21, 25, 26] },
+            { id: 19, name: "山梨県", neighbors: [11, 13, 14, 20, 22] }, { id: 20, name: "長野県", neighbors: [10, 11, 15, 16, 19, 21, 22, 23] },
+            { id: 21, name: "岐阜県", neighbors: [16, 17, 18, 20, 23, 24, 25] }, { id: 22, name: "静岡県", neighbors: [14, 19, 20, 23] },
+            { id: 23, name: "愛知県", neighbors: [21, 22, 24, 25] }, { id: 24, name: "三重県", neighbors: [21, 23, 25, 29, 30] },
+            { id: 25, name: "滋賀県", neighbors: [18, 21, 23, 24, 26, 29] }, { id: 26, name: "京都府", neighbors: [18, 25, 27, 28, 29] },
+            { id: 27, name: "大阪府", neighbors: [26, 28, 29, 30] }, { id: 28, name: "兵庫県", neighbors: [26, 27, 31, 33, 36] },
+            { id: 29, name: "奈良県", neighbors: [24, 25, 26, 27, 30] }, { id: 30, name: "和歌山県", neighbors: [24, 27, 29, 36] },
+            { id: 31, name: "鳥取県", neighbors: [28, 32, 33] }, { id: 32, name: "島根県", neighbors: [31, 34, 35] },
+            { id: 33, name: "岡山県", neighbors: [28, 31, 34, 37] }, { id: 34, name: "広島県", neighbors: [32, 33, 35, 37, 38] },
+            { id: 35, name: "山口県", neighbors: [32, 34, 40] }, { id: 36, name: "徳島県", neighbors: [28, 30, 37, 39] },
+            { id: 37, name: "香川県", neighbors: [33, 34, 36, 38] }, { id: 38, name: "愛媛県", neighbors: [34, 37, 39, 40, 44] },
+            { id: 39, name: "高知県", neighbors: [36, 38] }, { id: 40, name: "福岡県", neighbors: [35, 38, 41, 44] },
+            { id: 41, name: "佐賀県", neighbors: [40, 42] }, { id: 42, name: "長崎県", neighbors: [41, 43] },
+            { id: 43, name: "熊本県", neighbors: [40, 42, 44, 45, 46] }, { id: 44, name: "大分県", neighbors: [38, 40, 43, 45] },
+            { id: 45, name: "宮崎県", neighbors: [43, 44, 46] }, { id: 46, name: "鹿児島県", neighbors: [43, 45] },
+            { id: 47, name: "沖縄県", neighbors: [46] }
+        ];
+
+        let remainingQueue = [];
+        let currentQuestion = null;
+        let score = 0;
+        let questionCount = 0;
+        let gGroup, pathGenerator, svgZoom;
+        const width = 800;
+        const height = 800;
+
+        const mapSources = [
+            { url: "https://raw.githubusercontent.com/deldersveld/topojson/master/countries/japan/jp-prefectures.json", type: "topo" },
+            { url: "https://raw.githubusercontent.com/niiyz/JapanCityGeoJson/master/geojson/prefectures.geojson", type: "geo" },
+            { url: "https://raw.githubusercontent.com/dataofjapan/land/master/japan.geojson", type: "geo" }
+        ];
+
+        async function fetchReliableMapData() {
+            const statusEl = document.getElementById("loading-status");
+            for (let source of mapSources) {
+                try {
+                    statusEl.textContent = `接続中... (${source.url.split('/')[2]})`;
+                    const res = await fetch(source.url);
+                    if (!res.ok) continue;
+                    
+                    const data = await res.json();
+                    if (source.type === "topo") {
+                        const objKey = Object.keys(data.objects)[0];
+                        return topojson.feature(data, data.objects[objKey]);
+                    } else {
+                        return data;
+                    }
+                } catch (e) {
+                    console.warn("Failed to fetch from:", source.url);
+                }
+            }
+            throw new Error("地図データの取得に失敗しました");
+        }
+
+        function identifyPrefecture(properties) {
+            if (properties.pref) return parseInt(properties.pref, 10);
+            for (let key in properties) {
+                const val = String(properties[key]);
+                if (prefDictionary[val]) return prefDictionary[val];
+                const cleanVal = val.replace(/(都|道|府|県)$/, '');
+                if (prefDictionary[cleanVal]) return prefDictionary[cleanVal];
+            }
+            return null;
+        }
+
+        async function loadMap() {
+            try {
+                const geoData = await fetchReliableMapData();
+                
+                const svg = d3.select("#map-container").append("svg")
+                    .attr("viewBox", `0 0 ${width} ${height}`)
+                    .attr("width", "100%")
+                    .attr("height", "100%");
+
+                gGroup = svg.append("g");
+
+                svgZoom = d3.zoom()
+                    .scaleExtent([1, 15])
+                    .on("zoom", (event) => gGroup.attr("transform", event.transform));
+                svg.call(svgZoom);
+
+                const projection = d3.geoMercator().fitExtent([[40, 40], [width - 40, height - 40]], geoData);
+                pathGenerator = d3.geoPath().projection(projection);
+
+                gGroup.selectAll("path")
+                    .data(geoData.features)
+                    .enter().append("path")
+                    .attr("d", pathGenerator)
+                    .attr("class", "pref-path")
+                    .attr("id", d => {
+                        const id = identifyPrefecture(d.properties);
+                        d.prefId = id; 
+                        return id ? `pref-${id}` : `pref-unknown`;
+                    });
+
+                document.getElementById('loading').style.display = 'none';
+                
+            } catch (error) {
+                document.getElementById('loading').innerHTML = `
+                    <p class="text-red-500 font-bold mb-2">通信エラーが発生しました</p>
+                    <button onclick="location.reload()" class="mt-4 bg-blue-500 text-white px-4 py-2 rounded-lg font-bold">再読み込み</button>
+                `;
+            }
+        }
+
+        function initGame() {
+            document.getElementById('start-screen').style.display = 'none';
+            document.getElementById('game-container').style.display = 'flex';
+            
+            initAudio(); 
+
+            remainingQueue = PREFECTURES.map(p => p.id).sort(() => Math.random() - 0.5);
+            score = 0;
+            questionCount = 0;
+            
+            d3.selectAll('.pref-path').classed('pref-correct', false).classed('pref-wrong', false).classed('pref-target', false);
+
+            updateUI();
+            nextQuestion();
+        }
+
+        function nextQuestion() {
+            if (remainingQueue.length === 0) {
+                showGameOver();
+                return;
+            }
+
+            const targetId = remainingQueue.pop();
+            currentQuestion = PREFECTURES.find(p => p.id === targetId);
+            questionCount++;
+
+            d3.selectAll('.pref-path.pref-target').classed('pref-target', false);
+            
+            const targetPath = d3.select(`#pref-${targetId}`);
+            if(!targetPath.empty()) {
+                targetPath.classed('pref-target', true);
+                zoomToPath(targetPath); 
+            }
+
+            generateOptions(currentQuestion);
+            updateUI();
+        }
+
+        function zoomToPath(pathElement) {
+            const data = pathElement.datum();
+            if (!data) return;
+
+            const bounds = pathGenerator.bounds(data);
+            const dx = bounds[1][0] - bounds[0][0];
+            const dy = bounds[1][1] - bounds[0][1];
+            const x = (bounds[0][0] + bounds[1][0]) / 2;
+            const y = (bounds[0][1] + bounds[1][1]) / 2;
+
+            let scale = 0.6 / Math.max(dx / width, dy / height);
+            scale = Math.max(1.5, Math.min(6, scale)); 
+
+            const translate = [width / 2 - scale * x, height / 2 - scale * y];
+
+            const svg = d3.select("#map-container svg");
+            
+            svg.transition()
+                .duration(750) 
+                .call(
+                    svgZoom.transform, 
+                    d3.zoomIdentity.translate(translate[0], translate[1]).scale(scale)
+                );
+        }
+
+        function generateOptions(target) {
+            let options = [target];
+            
+            let neighbors = target.neighbors.map(nid => PREFECTURES.find(p => p.id === nid));
+            neighbors.sort(() => Math.random() - 0.5);
+            options.push(...neighbors.slice(0, 3));
+
+            while (options.length < 6) {
+                let randomPref = PREFECTURES[Math.floor(Math.random() * PREFECTURES.length)];
+                if (!options.find(o => o.id === randomPref.id)) options.push(randomPref);
+            }
+
+            options.sort(() => Math.random() - 0.5);
+
+            const grid = document.getElementById('options-grid');
+            grid.innerHTML = '';
+            
+            options.forEach(opt => {
+                const btn = document.createElement('button');
+                // hover系のクラスを削除し、is-defaultというカスタムクラスを追加
+                btn.className = "btn-option is-default bg-white border-2 border-slate-200 text-slate-700 font-bold py-3 sm:py-4 px-1 rounded-xl sm:rounded-2xl shadow-sm text-sm sm:text-base focus:outline-none";
+                btn.textContent = opt.name;
+                btn.onclick = () => handleAnswer(opt.id, btn);
+                grid.appendChild(btn);
+            });
+        }
+
+        function handleAnswer(selectedId, btn) {
+            // 回答後、ホバー状態が適用されないように is-default クラスを削除
+            btn.classList.remove('is-default');
+
+            const isCorrect = selectedId === currentQuestion.id;
+            const targetPath = d3.select(`#pref-${currentQuestion.id}`);
+            
+            document.querySelectorAll('.btn-option').forEach(b => {
+                b.disabled = true;
+                b.classList.remove('is-default'); // 全ボタンからホバー効果を外す
+            });
+            targetPath.classed('pref-target', false);
+
+            if (isCorrect) {
+                playSound('correct'); 
+                score++;
+                btn.className = "btn-option bg-emerald-500 border-2 border-emerald-600 text-white font-bold py-3 sm:py-4 px-1 rounded-xl sm:rounded-2xl shadow-sm text-sm sm:text-base focus:outline-none";
+                targetPath.classed('pref-correct', true); 
+                showFeedback(true, currentQuestion.name);
+            } else {
+                playSound('wrong'); 
+                btn.className = "btn-option bg-orange-500 border-2 border-orange-600 text-white font-bold py-3 sm:py-4 px-1 rounded-xl sm:rounded-2xl shadow-sm text-sm sm:text-base focus:outline-none";
+                targetPath.classed('pref-wrong', true); 
+                showFeedback(false, currentQuestion.name);
+                
+                document.querySelectorAll('.btn-option').forEach(b => {
+                    if (b.textContent === currentQuestion.name) {
+                        b.className = "btn-option bg-emerald-500 border-2 border-emerald-600 text-white font-bold py-3 sm:py-4 px-1 rounded-xl sm:rounded-2xl shadow-sm text-sm sm:text-base focus:outline-none";
+                    }
+                });
+            }
+
+            updateUI();
+            
+            setTimeout(() => {
+                hideFeedback();
+                nextQuestion();
+            }, 1800);
+        }
+
+        function updateUI() {
+            document.getElementById('progress-text').textContent = questionCount - (currentQuestion ? 1 : 0);
+            document.getElementById('score-text').textContent = score;
+            const percent = ((questionCount - 1) / 47) * 100;
+            document.getElementById('progress-bar').style.width = `${Math.max(0, percent)}%`;
+        }
+
+        function showFeedback(isCorrect, correctName) {
+            const fb = document.getElementById('feedback');
+            const main = document.getElementById('feedback-main');
+            const sub = document.getElementById('feedback-sub');
+            
+            fb.classList.remove('opacity-0', 'scale-50', 'pointer-events-none');
+            fb.classList.add('opacity-100', 'scale-100');
+
+            if (isCorrect) {
+                fb.className = "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 px-8 py-4 sm:px-10 sm:py-6 rounded-3xl text-white shadow-2xl transition-all duration-300 transform scale-100 z-20 flex flex-col items-center bg-emerald-500";
+                main.textContent = "正解！";
+                sub.classList.add('hidden');
+            } else {
+                fb.className = "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 px-8 py-4 sm:px-10 sm:py-6 rounded-3xl text-white shadow-2xl transition-all duration-300 transform scale-100 z-20 flex flex-col items-center bg-orange-500";
+                main.textContent = "残念...";
+                sub.textContent = `正解は ${correctName}`;
+                sub.classList.remove('hidden');
+            }
+        }
+
+        function hideFeedback() {
+            const fb = document.getElementById('feedback');
+            fb.classList.remove('opacity-100', 'scale-100');
+            fb.classList.add('opacity-0', 'scale-50', 'pointer-events-none');
+        }
+
+        function showGameOver() {
+            document.getElementById('progress-bar').style.width = '100%';
+            document.getElementById('progress-text').textContent = 47;
+            document.getElementById('game-over').style.display = 'flex';
+            document.getElementById('final-score').textContent = score;
+
+            let rank = "";
+            if (score === 47) rank = "✨ 完璧！日本地理マスターです ✨";
+            else if (score >= 40) rank = "👏 素晴らしい！かなりの知識の持ち主です";
+            else if (score >= 30) rank = "👍 いいですね！あともう一息です";
+            else rank = "💪 惜しい！地図帳を見て復習してみましょう";
+            
+            document.getElementById('rank-text').textContent = rank;
+            
+            const svg = d3.select("#map-container svg");
+            svg.transition().duration(1500).call(svgZoom.transform, d3.zoomIdentity);
+        }
+
+        function resetGame() {
+            document.getElementById('game-over').style.display = 'none';
+            
+            score = 0;
+            questionCount = 0;
+            
+            remainingQueue = PREFECTURES.map(p => p.id).sort(() => Math.random() - 0.5);
+            
+            d3.selectAll('.pref-path')
+                .classed('pref-correct', false)
+                .classed('pref-wrong', false)
+                .classed('pref-target', false);
+
+            updateUI();
+            
+            const svg = d3.select("#map-container svg");
+            svg.transition()
+                .duration(750)
+                .call(svgZoom.transform, d3.zoomIdentity)
+                .on("end", nextQuestion);
+        }
+
+        document.getElementById('start-btn').addEventListener('click', initGame);
+
+        window.onload = loadMap;
+    </script>
+</body>
+</html>
+
+
